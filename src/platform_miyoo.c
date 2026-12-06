@@ -12,10 +12,26 @@
 
 #include "platform_miyoo.h"
 
+/* <linux/input.h> comes after common.h on purpose: its KEY_* codes (used by
+ * map_code) replace Jammr's musical-key names, which this file never uses.
+ * Its BTN_LEFT, BTN_A, BTN_SELECT ... (kernel codes 272, 304, 314 ...) would
+ * also replace Jammr's BtnId names, so drop those again. */
+#include <linux/input.h>
+#undef BTN_A
+#undef BTN_B
+#undef BTN_X
+#undef BTN_Y
+#undef BTN_LEFT
+#undef BTN_RIGHT
+#undef BTN_SELECT
+#undef BTN_START
+
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/fb.h>
-#include <linux/input.h>
+#include <pthread.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -97,8 +113,9 @@ static void blit_rotated(uint32_t *dst_base) {
     }
 }
 
-extern volatile Uint64 g_miyoo_audio_busy;
-extern volatile Uint64 g_miyoo_audio_frames;
+volatile Uint64 g_miyoo_audio_busy = 0;
+volatile Uint64 g_miyoo_audio_frames = 0;
+static unsigned ao_take_retries(int *err);
 static Uint64 g_work_acc = 0;
 static int g_stat_frames = 0;
 static Uint32 g_stat_start = 0;
@@ -115,8 +132,10 @@ static void log_stats(Uint64 work) {
     g_miyoo_audio_busy = 0;
     g_miyoo_audio_frames = 0;
     double audio_load = af ? ((double)ab / pf) / ((double)af / SAMPLE_RATE) * 100.0 : 0.0;
-    fprintf(stderr, "miyoo: %.1f fps, draw+blit %.1f ms/frame, audio render %.0f%% of realtime\n",
-            g_stat_frames / secs, ((double)g_work_acc / pf) * 1000.0 / g_stat_frames, audio_load);
+    int ao_err = 0;
+    unsigned retries = ao_take_retries(&ao_err);
+    fprintf(stderr, "miyoo: %.1f fps, draw+blit %.1f ms/frame, audio render %.0f%% of realtime, ao retries %u (err 0x%x)\n",
+            g_stat_frames / secs, ((double)g_work_acc / pf) * 1000.0 / g_stat_frames, audio_load, retries, ao_err);
     g_work_acc = 0;
     g_stat_frames = 0;
     g_stat_start = now;
@@ -222,7 +241,7 @@ void miyoo_input_poll(bool now[BTN_COUNT]) {
                 int b = map_code(ev[i].code);
                 if (g_debug_input)
                     fprintf(stderr, "miyoo: key code %d value %d -> btn %d\n", ev[i].code, ev[i].value, b);
-                if (b < 0) continue;
+                if (b < 0 || b >= BTN_COUNT) continue;
                 if (ev[i].value) {
                     if (!g_held[b]) g_tapped[b] = true;
                     g_held[b] = true;
@@ -243,6 +262,207 @@ void miyoo_input_shutdown(void) {
         close(g_ev);
         g_ev = -1;
     }
+}
+
+
+/* ---------------------------------------------------------------- audio
+ *
+ * Talks to the SigmaStar audio-out block (libmi_ao.so, part of the Miyoo
+ * firmware) directly from a dedicated real-time thread. MI_AO_SendFrame with
+ * a negative timeout blocks until the hardware queue has room, so the
+ * hardware clock paces the synth. The Miyoo SDL2 driver instead sleeps with
+ * usleep() guesses, which drifts and drops buffers.
+ *
+ * Only the handful of declarations needed are written out here; the library
+ * is opened with dlopen so nothing extra is needed at link time. */
+
+typedef struct {
+    int eSamplerate;  /* Hz */
+    int eBitwidth;    /* 0 = 16 bit */
+    int eWorkmode;    /* 0 = I2S master */
+    int eSoundmode;   /* 1 = stereo */
+    uint32_t u32FrmNum;
+    uint32_t u32PtNumPerFrm;
+    uint32_t u32CodecChnCnt;
+    uint32_t u32ChnCnt;
+    uint32_t workmode_setting[3];
+} MiAoAttr;
+
+typedef struct {
+    int eBitwidth;
+    int eSoundmode;
+    void *apVirAddr[16];
+    uint64_t u64TimeStamp;
+    uint32_t u32Seq;
+    uint32_t u32Len;
+    uint32_t au32PoolId[2];
+    void *apSrcPcmVirAddr[16];
+    uint32_t u32SrcPcmLen;
+} MiAoFrame;
+
+typedef int (*mi_attr_fn)(int, MiAoAttr *);
+typedef int (*mi_dev_fn)(int);
+typedef int (*mi_chn_fn)(int, int);
+typedef int (*mi_send_fn)(int, int, MiAoFrame *, int);
+
+static void *g_ao_lib = NULL;
+static mi_attr_fn p_SetPubAttr, p_GetPubAttr;
+static mi_dev_fn p_Enable, p_Disable;
+static mi_chn_fn p_EnableChn, p_DisableChn, p_ClearChnBuf;
+static mi_send_fn p_SendFrame;
+
+static pthread_t g_ao_thread;
+static volatile int g_ao_run = 0;
+static SDL_mutex *g_ao_mutex = NULL;
+static miyoo_render_fn g_ao_render = NULL;
+static int g_ao_frame = 512;
+static volatile int g_ao_err = 0;
+static volatile unsigned g_ao_retries = 0;
+
+static void *ao_main(void *arg) {
+    (void)arg;
+    struct sched_param sp;
+    memset(&sp, 0, sizeof(sp));
+    sp.sched_priority = 50;
+    if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) != 0)
+        fprintf(stderr, "miyoo: audio thread stays at normal priority\n");
+
+    const int n = g_ao_frame;
+    float *fbuf = (float *)malloc(sizeof(float) * 2 * (size_t)n);
+    int16_t *pcm = (int16_t *)malloc(sizeof(int16_t) * 2 * (size_t)n);
+    if (!fbuf || !pcm) {
+        free(fbuf);
+        free(pcm);
+        return NULL;
+    }
+    while (g_ao_run) {
+        Uint64 t0 = SDL_GetPerformanceCounter();
+        SDL_LockMutex(g_ao_mutex);
+        g_ao_render(fbuf, n);
+        SDL_UnlockMutex(g_ao_mutex);
+        for (int k = 0; k < n * 2; k++) {
+            float v = fbuf[k];
+            if (v > 1.0f) v = 1.0f;
+            if (v < -1.0f) v = -1.0f;
+            pcm[k] = (int16_t)(v * 32767.0f);
+        }
+        g_miyoo_audio_busy += SDL_GetPerformanceCounter() - t0;
+        g_miyoo_audio_frames += (Uint64)n;
+
+        MiAoFrame fr;
+        memset(&fr, 0, sizeof(fr));
+        fr.eBitwidth = 0;
+        fr.eSoundmode = 1;
+        fr.apVirAddr[0] = pcm;
+        fr.u32Len = (uint32_t)(n * 2 * (int)sizeof(int16_t));
+        /* -1 blocks until the hardware queue has room. If this firmware answers
+         * "no buffer" instead of blocking, wait a little and try again. */
+        int r;
+        while ((r = p_SendFrame(0, 0, &fr, -1)) != 0 && g_ao_run) {
+            if (!g_ao_err) g_ao_err = r;
+            g_ao_retries++;
+            usleep(1000);
+        }
+    }
+    free(fbuf);
+    free(pcm);
+    return NULL;
+}
+
+int miyoo_audio_start(miyoo_render_fn render) {
+    g_ao_lib = dlopen("libmi_ao.so", RTLD_NOW | RTLD_GLOBAL);
+    if (!g_ao_lib) {
+        fprintf(stderr, "miyoo: dlopen libmi_ao.so failed: %s\n", dlerror());
+        return -1;
+    }
+    p_SetPubAttr = (mi_attr_fn)dlsym(g_ao_lib, "MI_AO_SetPubAttr");
+    p_GetPubAttr = (mi_attr_fn)dlsym(g_ao_lib, "MI_AO_GetPubAttr");
+    p_Enable = (mi_dev_fn)dlsym(g_ao_lib, "MI_AO_Enable");
+    p_Disable = (mi_dev_fn)dlsym(g_ao_lib, "MI_AO_Disable");
+    p_EnableChn = (mi_chn_fn)dlsym(g_ao_lib, "MI_AO_EnableChn");
+    p_DisableChn = (mi_chn_fn)dlsym(g_ao_lib, "MI_AO_DisableChn");
+    p_ClearChnBuf = (mi_chn_fn)dlsym(g_ao_lib, "MI_AO_ClearChnBuf");
+    p_SendFrame = (mi_send_fn)dlsym(g_ao_lib, "MI_AO_SendFrame");
+    if (!p_SetPubAttr || !p_Enable || !p_EnableChn || !p_SendFrame || !p_Disable || !p_DisableChn) {
+        fprintf(stderr, "miyoo: libmi_ao.so is missing symbols\n");
+        return -1;
+    }
+
+    const char *fs = SDL_getenv("JAMMR_AO_FRAME");
+    const char *qs = SDL_getenv("JAMMR_AO_QUEUE");
+    g_ao_frame = fs ? SDL_atoi(fs) : 512;
+    if (g_ao_frame < 128) g_ao_frame = 128;
+    if (g_ao_frame > 2048) g_ao_frame = 2048;
+    int queue = qs ? SDL_atoi(qs) : 4;
+    if (queue < 2) queue = 2;
+    if (queue > 16) queue = 16;
+
+    MiAoAttr at;
+    memset(&at, 0, sizeof(at));
+    at.eSamplerate = SAMPLE_RATE;
+    at.eBitwidth = 0;
+    at.eWorkmode = 0;
+    at.eSoundmode = 1;
+    at.u32FrmNum = (uint32_t)queue;
+    at.u32PtNumPerFrm = (uint32_t)g_ao_frame;
+    at.u32ChnCnt = 2;
+    int r = p_SetPubAttr(0, &at);
+    if (r != 0) {
+        fprintf(stderr, "miyoo: MI_AO_SetPubAttr failed 0x%x\n", r);
+        return -1;
+    }
+    if ((r = p_Enable(0)) != 0) {
+        fprintf(stderr, "miyoo: MI_AO_Enable failed 0x%x\n", r);
+        return -1;
+    }
+    if ((r = p_EnableChn(0, 0)) != 0) {
+        fprintf(stderr, "miyoo: MI_AO_EnableChn failed 0x%x\n", r);
+        p_Disable(0);
+        return -1;
+    }
+
+    g_ao_mutex = SDL_CreateMutex();
+    g_ao_render = render;
+    g_ao_run = 1;
+    if (pthread_create(&g_ao_thread, NULL, ao_main, NULL) != 0) {
+        g_ao_run = 0;
+        p_DisableChn(0, 0);
+        p_Disable(0);
+        return -1;
+    }
+    fprintf(stderr, "miyoo: mi_ao %d Hz, frame %d, queue %d (%.0f ms)\n", SAMPLE_RATE, g_ao_frame, queue,
+            1000.0 * g_ao_frame * queue / SAMPLE_RATE);
+    return 0;
+}
+
+static unsigned ao_take_retries(int *err) {
+    unsigned r = g_ao_retries;
+    g_ao_retries = 0;
+    *err = g_ao_err;
+    return r;
+}
+
+void miyoo_audio_lock(void) {
+    if (g_ao_mutex) SDL_LockMutex(g_ao_mutex);
+}
+
+void miyoo_audio_unlock(void) {
+    if (g_ao_mutex) SDL_UnlockMutex(g_ao_mutex);
+}
+
+bool miyoo_audio_active(void) {
+    return g_ao_run != 0;
+}
+
+void miyoo_audio_stop(void) {
+    if (!g_ao_run) return;
+    g_ao_run = 0;
+    pthread_join(g_ao_thread, NULL);
+    if (p_ClearChnBuf) p_ClearChnBuf(0, 0);
+    p_DisableChn(0, 0);
+    p_Disable(0);
+    SDL_DestroyMutex(g_ao_mutex);
+    g_ao_mutex = NULL;
 }
 
 #endif /* JAMMR_MIYOO */

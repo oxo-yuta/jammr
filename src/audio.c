@@ -4,8 +4,23 @@
 
 Engine g;
 
+#ifdef JAMMR_MIYOO
+#include "platform_miyoo.h"
+void lock_audio(void) {
+    if (miyoo_audio_active()) miyoo_audio_lock();
+    else if (g.dev) SDL_LockAudioDevice(g.dev);
+}
+void unlock_audio(void) {
+    if (miyoo_audio_active()) miyoo_audio_unlock();
+    else if (g.dev) SDL_UnlockAudioDevice(g.dev);
+}
+static void miyoo_render(float *out, int frames) {
+    sdl_audio_cb(NULL, (Uint8 *)out, frames * (int)(sizeof(float) * 2));
+}
+#else
 void lock_audio(void) { if (g.dev) SDL_LockAudioDevice(g.dev); }
 void unlock_audio(void) { if (g.dev) SDL_UnlockAudioDevice(g.dev); }
+#endif
 
 #ifdef JAMMR_MIYOO
 /* The Miyoo SDL2 audio driver always plays 16-bit PCM and never reports a
@@ -13,9 +28,6 @@ void unlock_audio(void) { if (g.dev) SDL_UnlockAudioDevice(g.dev); }
  * its mix buffer). Open the device as S16 and convert here. */
 #define MIYOO_CHUNK 1024
 static float g_miyoo_fbuf[MIYOO_CHUNK * 2];
-/* Load meter for the device log: time spent rendering vs. the time the audio represents. */
-volatile Uint64 g_miyoo_audio_busy = 0;
-volatile Uint64 g_miyoo_audio_frames = 0;
 static void miyoo_s16_cb(void *userdata, Uint8 *stream, int len) {
     Uint64 t0 = SDL_GetPerformanceCounter();
     Sint16 *out = (Sint16 *)stream;
@@ -83,6 +95,10 @@ int audio_init(AppState *app) {
 
     if (SDL_getenv("JAMMR_OFFLINE")) return 0;
 
+#ifdef JAMMR_MIYOO
+    if (!SDL_getenv("JAMMR_SDL_AUDIO") && miyoo_audio_start(miyoo_render) == 0) return 0;
+    fprintf(stderr, "miyoo: falling back to SDL audio\n");
+#endif
     SDL_AudioSpec want, have;
     SDL_zero(want);
     want.freq = SAMPLE_RATE;
@@ -118,6 +134,9 @@ int audio_init(AppState *app) {
 }
 
 void audio_shutdown(void) {
+#ifdef JAMMR_MIYOO
+    miyoo_audio_stop();
+#endif
     if (g.dev) {
         SDL_CloseAudioDevice(g.dev);
         g.dev = 0;

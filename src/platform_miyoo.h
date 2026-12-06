@@ -18,5 +18,18 @@ void miyoo_input_init(void);
 void miyoo_input_poll(bool now[BTN_COUNT]);
 void miyoo_input_shutdown(void);
 
+/* Direct audio out through the firmware's libmi_ao.so on a real-time thread.
+ * render() fills frames*2 interleaved float samples; it runs with the audio lock held. */
+typedef void (*miyoo_render_fn)(float *out, int frames);
+int miyoo_audio_start(miyoo_render_fn render);
+void miyoo_audio_stop(void);
+void miyoo_audio_lock(void);
+void miyoo_audio_unlock(void);
+bool miyoo_audio_active(void);
+
+/* load meter shared with the SDL fallback path */
+extern volatile Uint64 g_miyoo_audio_busy;
+extern volatile Uint64 g_miyoo_audio_frames;
+
 #endif /* JAMMR_MIYOO */
 #endif

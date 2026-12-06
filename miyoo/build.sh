@@ -44,7 +44,7 @@ docker run --rm -v "$ROOT":/src -w /src debian:buster bash -c '
   arm-linux-gnueabihf-gcc -std=gnu99 -O2 -DNDEBUG -DJAMMR_MIYOO -DJAMMR_KIOSK=0 -D_REENTRANT \
       -marm -mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard -ffast-math \
       -Isrc -I$D/include/SDL2 src/*.c -o dist-miyoo/App/Jammr/jammr \
-      -Lbuild-miyoo/lib -lSDL2 -lSDL2_ttf -lm -lpthread \
+      -Lbuild-miyoo/lib -lSDL2 -lSDL2_ttf -lm -lpthread -ldl \
       -Wl,--allow-shlib-undefined -Wl,-rpath,\$ORIGIN/lib
   arm-linux-gnueabihf-strip dist-miyoo/App/Jammr/jammr
   echo "--- needed"; arm-linux-gnueabihf-readelf -d dist-miyoo/App/Jammr/jammr | grep NEEDED
