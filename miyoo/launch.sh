@@ -11,6 +11,7 @@ export JAMMR_EXPORT_DIR="$appdir/exports"
 sysdir=/mnt/SDCARD/.tmp_update
 export LD_LIBRARY_PATH="$appdir/lib:$LD_LIBRARY_PATH:/mnt/SDCARD/miyoo/lib:$sysdir/lib:$sysdir/lib/parasyte"
 export SDL_AUDIODRIVER=mmiyoo
+export JAMMR_DEBUG_INPUT=1  # log every button event to log.txt while the port is being tested
 
 # The synth wants the CPU: same tuning the PICO-8 launcher uses.
 echo performance > /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
@@ -18,6 +19,7 @@ echo performance > /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
 # Free the audio device (mi_ao) from Onion's audioserver, like PICO-8 does.
 . /mnt/SDCARD/.tmp_update/script/stop_audioserver.sh
 
-./jammr > "$appdir/log.txt" 2>&1
+# The Miyoo SDL2 audio driver prints an underrun line to stdout constantly: drop stdout.
+./jammr > /dev/null 2> "$appdir/log.txt"
 
 echo ondemand > /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor

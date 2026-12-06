@@ -97,6 +97,33 @@ static void blit_rotated(uint32_t *dst_base) {
     }
 }
 
+extern volatile Uint64 g_miyoo_audio_busy;
+extern volatile Uint64 g_miyoo_audio_frames;
+static Uint64 g_work_acc = 0;
+static int g_stat_frames = 0;
+static Uint32 g_stat_start = 0;
+
+static void log_stats(Uint64 work) {
+    if (!g_stat_start) g_stat_start = SDL_GetTicks();
+    g_work_acc += work;
+    g_stat_frames++;
+    Uint32 now = SDL_GetTicks();
+    if (now - g_stat_start < 5000) return;
+    double pf = (double)SDL_GetPerformanceFrequency();
+    double secs = (now - g_stat_start) / 1000.0;
+    Uint64 ab = g_miyoo_audio_busy, af = g_miyoo_audio_frames;
+    g_miyoo_audio_busy = 0;
+    g_miyoo_audio_frames = 0;
+    double audio_load = af ? ((double)ab / pf) / ((double)af / SAMPLE_RATE) * 100.0 : 0.0;
+    fprintf(stderr, "miyoo: %.1f fps, draw+blit %.1f ms/frame, audio render %.0f%% of realtime\n",
+            g_stat_frames / secs, ((double)g_work_acc / pf) * 1000.0 / g_stat_frames, audio_load);
+    g_work_acc = 0;
+    g_stat_frames = 0;
+    g_stat_start = now;
+}
+
+static Uint64 g_frame_t0 = 0;
+
 void miyoo_present(SDL_Renderer *ren) {
     SDL_RenderPresent(ren);
     if (g_fb_mem) {
@@ -112,6 +139,9 @@ void miyoo_present(SDL_Renderer *ren) {
         }
     }
 
+    Uint64 t_end = SDL_GetPerformanceCounter();
+    if (g_frame_t0) log_stats(t_end - g_frame_t0);
+
     /* Fixed frame budget: leaves the second core free for the synth thread. */
     Uint32 now = SDL_GetTicks();
     g_next_tick += g_frame_ms;
@@ -120,6 +150,7 @@ void miyoo_present(SDL_Renderer *ren) {
     } else if ((Sint32)(now - g_next_tick) > (Sint32)(g_frame_ms * 4)) {
         g_next_tick = now; /* fell far behind: resync instead of bursting */
     }
+    g_frame_t0 = SDL_GetPerformanceCounter();
 }
 
 void miyoo_video_shutdown(void) {
@@ -169,7 +200,10 @@ static int map_code(int code) {
     }
 }
 
+static bool g_debug_input = false;
+
 void miyoo_input_init(void) {
+    g_debug_input = SDL_getenv("JAMMR_DEBUG_INPUT") != NULL;
     memset(g_held, 0, sizeof(g_held));
     memset(g_tapped, 0, sizeof(g_tapped));
     g_ev = open("/dev/input/event0", O_RDONLY | O_NONBLOCK);
@@ -186,6 +220,8 @@ void miyoo_input_poll(bool now[BTN_COUNT]) {
             for (int i = 0; i < cnt; i++) {
                 if (ev[i].type != EV_KEY) continue;
                 int b = map_code(ev[i].code);
+                if (g_debug_input)
+                    fprintf(stderr, "miyoo: key code %d value %d -> btn %d\n", ev[i].code, ev[i].value, b);
                 if (b < 0) continue;
                 if (ev[i].value) {
                     if (!g_held[b]) g_tapped[b] = true;

@@ -1,10 +1,41 @@
 /* Audio device, Engine g, and viz sampling. Mix lives in audio_mix.c; control in audio_control.c. */
 #include "audio_internal.h"
+#include <stdio.h>
 
 Engine g;
 
 void lock_audio(void) { if (g.dev) SDL_LockAudioDevice(g.dev); }
 void unlock_audio(void) { if (g.dev) SDL_UnlockAudioDevice(g.dev); }
+
+#ifdef JAMMR_MIYOO
+/* The Miyoo SDL2 audio driver always plays 16-bit PCM and never reports a
+ * different format back, so a float stream is played as noise (and overruns
+ * its mix buffer). Open the device as S16 and convert here. */
+#define MIYOO_CHUNK 1024
+static float g_miyoo_fbuf[MIYOO_CHUNK * 2];
+/* Load meter for the device log: time spent rendering vs. the time the audio represents. */
+volatile Uint64 g_miyoo_audio_busy = 0;
+volatile Uint64 g_miyoo_audio_frames = 0;
+static void miyoo_s16_cb(void *userdata, Uint8 *stream, int len) {
+    Uint64 t0 = SDL_GetPerformanceCounter();
+    Sint16 *out = (Sint16 *)stream;
+    int frames = len / (int)(sizeof(Sint16) * 2);
+    while (frames > 0) {
+        int n = frames > MIYOO_CHUNK ? MIYOO_CHUNK : frames;
+        sdl_audio_cb(userdata, (Uint8 *)g_miyoo_fbuf, n * (int)(sizeof(float) * 2));
+        for (int k = 0; k < n * 2; k++) {
+            float v = g_miyoo_fbuf[k];
+            if (v > 1.0f) v = 1.0f;
+            if (v < -1.0f) v = -1.0f;
+            out[k] = (Sint16)(v * 32767.0f);
+        }
+        out += n * 2;
+        frames -= n;
+    }
+    g_miyoo_audio_busy += SDL_GetPerformanceCounter() - t0;
+    g_miyoo_audio_frames += (Uint64)(len / (int)(sizeof(Sint16) * 2));
+}
+#endif
 
 int audio_init(AppState *app) {
     memset(&g, 0, sizeof(g));
@@ -59,6 +90,7 @@ int audio_init(AppState *app) {
     want.channels = 2;
     want.samples = AUDIO_SAMPLES;
 #ifdef JAMMR_MIYOO
+    want.format = AUDIO_S16SYS;
     /* The Miyoo audio driver needs a bigger period than desktop SDL. */
     {
         const char *as = SDL_getenv("JAMMR_AUDIO_SAMPLES");
@@ -68,8 +100,15 @@ int audio_init(AppState *app) {
         want.samples = (Uint16)n;
     }
 #endif
+#ifdef JAMMR_MIYOO
+    want.callback = miyoo_s16_cb;
+#else
     want.callback = sdl_audio_cb;
+#endif
     g.dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+#ifdef JAMMR_MIYOO
+    if (g.dev) fprintf(stderr, "miyoo: audio %d Hz, %d ch, %d samples, fmt 0x%x\n", have.freq, have.channels, have.samples, have.format);
+#endif
     if (!g.dev) {
         SDL_Log("Audio device unavailable: %s", SDL_GetError());
         return 0;
