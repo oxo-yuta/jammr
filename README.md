@@ -1,5 +1,9 @@
 # Jammr - Pocket Jam Station
 
+> **Unofficial Miyoo Mini Plus (OnionOS) port.** This fork's `miyoo-mini` branch runs Jammr on the
+> Miyoo Mini Plus under OnionOS. It is not affiliated with or supported by the original project
+> ([benwager/jammr](https://github.com/benwager/jammr)); see [Miyoo Mini Plus (OnionOS)](#miyoo-mini-plus-onionos--unofficial-port) below.
+
 **Jammr** is a pocket instrument / looper built in C99 + SDL2 for **640×480 Linux handhelds** (Anbernic RG35XX+, RG35XX H, RG35XX-2024, and other PortMaster `aarch64` devices).
 
 Press any direction on the D-pad or any face button, and you are immediately playing in key over a track (cartridge).
@@ -47,6 +51,53 @@ Copy `Jammr.sh` and the `jammr/` folder from `dist/` onto your SD card:
 ### Saved beats & exported audio on the SD card
 - Your custom cartridges save automatically to `ports/jammr/conf/jammr/jammr/carts.dat`.
 - Exported `.wav` loops and `.cart` share files are written to `ports/jammr/exports/` (drop `.cart` files into that same folder to import them on the device).
+
+---
+
+## Miyoo Mini Plus (OnionOS) — unofficial port
+
+Tested on a Miyoo Mini Plus with OnionOS 4.3.1. PortMaster does not run on OnionOS and the Miyoo is
+32-bit ARM, so this branch builds a native Onion app instead of a PortMaster package. All Miyoo code
+sits behind `JAMMR_MIYOO`; desktop and PortMaster builds are unchanged.
+
+**How it works**
+- **Video:** SDL's software renderer draws into a 640×480 surface, which is copied to `/dev/fb0`
+  rotated 180° (the panel is mounted upside down), double-buffered with `FBIOPAN_DISPLAY`.
+- **Buttons:** read straight from `/dev/input/event0` (keycodes from OnionOS `keymap_hw.h`).
+- **Audio:** a `SCHED_FIFO` thread writes 16-bit PCM to the firmware's `libmi_ao.so` (opened with
+  `dlopen`). The audio-out buffer is 64 KB (~370 ms), so the thread keeps only ~30 ms queued
+  (`MI_AO_QueryChnStat`) to keep button-to-sound latency low.
+- **SDL2:** links against the Miyoo SDL2 build that OnionOS ships with its PICO-8 standalone
+  (`RApp/PICO-8/lib`, XK9274/sdl2_miyoo).
+
+**Build** (Docker, Debian buster = glibc 2.28 like the firmware):
+
+```bash
+MIYOO_SDL_LIBS=/Volumes/<SD>/RApp/PICO-8/lib ./miyoo/build.sh
+# copy dist-miyoo/App/Jammr to <SD>/App/Jammr, then launch Apps → Jammr
+```
+
+`MIYOO_SDL_LIBS` must hold `libSDL2-2.0.so.0`, `libSDL2_ttf-2.0.so.0`, `libSDL2_image-2.0.so.0`,
+`libEGL.so`, `libjson-c.so.5`, `libneon.so` and `libz.so.1`; the script bundles them into the app.
+
+**On the device**
+- Quit with **MENU + SELECT** or **MENU → QUIT**.
+- Custom cartridges are saved under `App/Jammr/conf`, exports go to `App/Jammr/exports`.
+- `App/Jammr/log.txt` prints frame rate, audio load and audio-queue depth every 5 seconds.
+- Tuning (set in `launch.sh`): `JAMMR_FPS` (frame cap, default 60), `JAMMR_AO_TARGET_MS` (audio kept
+  queued, default 30), `JAMMR_AO_FRAME` (samples per audio block, default 256),
+  `JAMMR_DEBUG_INPUT=1` (log every button event), `JAMMR_SDL_AUDIO=1` (fall back to SDL audio).
+
+**Keeping up with upstream**
+
+```bash
+git fetch upstream
+git rebase upstream/master   # on the miyoo-mini branch
+```
+
+**Licenses:** Jammr is MIT. The bundled SDL2 libraries come from XK9274/sdl2_miyoo (GPL-3.0); if
+you redistribute a built package, point to that source (preserved mirror:
+[S3ggie/sdl2_miyoo](https://github.com/S3ggie/sdl2_miyoo)).
 
 ---
 
