@@ -13,3 +13,7 @@ portmaster/jammr
 .vscode/
 *.swp
 *~
+
+# Miyoo Mini build
+dist-miyoo/
+build-miyoo/

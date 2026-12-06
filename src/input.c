@@ -1,5 +1,6 @@
 /* Keyboard, mouse, and SDL GameController input polling. */
 #include "input.h"
+#include "platform_miyoo.h"
 
 #include <string.h>
 
@@ -68,7 +69,11 @@ static void open_first_device(void) {
 }
 
 bool input_pad_connected(void) {
+#ifdef JAMMR_MIYOO
+    return true; /* the handheld's own buttons */
+#else
     return g_pad != NULL;
+#endif
 }
 
 void input_init(void) {
@@ -83,10 +88,17 @@ void input_init(void) {
     memset(g_event_latched, 0, sizeof(g_event_latched));
     g_prev_mouse = false;
     input_set_text_mode(false);
+#ifdef JAMMR_MIYOO
+    miyoo_input_init();
+#else
     open_first_device();
+#endif
 }
 
 void input_shutdown(void) {
+#ifdef JAMMR_MIYOO
+    miyoo_input_shutdown();
+#endif
     if (g_pad) {
         SDL_GameControllerClose(g_pad);
         g_pad = NULL;
@@ -309,6 +321,10 @@ void input_update(InputState *in, SDL_Renderer *ren) {
         if (nb > 9) now[BTN_START]  |= SDL_JoystickGetButton(g_joy, 9) != 0;
         if (nb > 10) now[BTN_MENU]  |= SDL_JoystickGetButton(g_joy, 10) != 0;
     }
+
+#ifdef JAMMR_MIYOO
+    miyoo_input_poll(now);
+#endif
 
     /* Mouse state (logical 640x480 coords) */
     int wx = 0, wy = 0;

@@ -1,0 +1,6 @@
+{
+	"label":	"Jammr",
+	"icon":	"icon.png",
+	"launch":	"launch.sh",
+	"description":	"Pocket jam station"
+}

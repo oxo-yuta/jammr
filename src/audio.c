@@ -58,6 +58,16 @@ int audio_init(AppState *app) {
     want.format = AUDIO_F32SYS;
     want.channels = 2;
     want.samples = AUDIO_SAMPLES;
+#ifdef JAMMR_MIYOO
+    /* The Miyoo audio driver needs a bigger period than desktop SDL. */
+    {
+        const char *as = SDL_getenv("JAMMR_AUDIO_SAMPLES");
+        int n = as ? SDL_atoi(as) : 1024;
+        if (n < 256) n = 256;
+        if (n > 4096) n = 4096;
+        want.samples = (Uint16)n;
+    }
+#endif
     want.callback = sdl_audio_cb;
     g.dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
     if (!g.dev) {

@@ -8,6 +8,7 @@
 #include "input.h"
 #include "viz.h"
 #include "verify.h"
+#include "platform_miyoo.h"
 
 static void print_usage(const char *prog) {
     printf("Jammr - Pocket Jam Station (%s)\n"
@@ -49,7 +50,14 @@ int main(int argc, char **argv) {
         SDL_setenv("JAMMR_OFFLINE", "1", 1);
     }
 
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK | SDL_INIT_TIMER) != 0) {
+#ifdef JAMMR_MIYOO
+    /* No SDL video or joystick: frames go to /dev/fb0, buttons come from evdev. */
+    const Uint32 init_flags = verify_dir ? (SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_TIMER)
+                                         : (SDL_INIT_AUDIO | SDL_INIT_TIMER | SDL_INIT_EVENTS);
+#else
+    const Uint32 init_flags = SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK | SDL_INIT_TIMER;
+#endif
+    if (SDL_Init(init_flags) != 0) {
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         return 1;
     }
@@ -58,8 +66,20 @@ int main(int argc, char **argv) {
     SDL_GameControllerEventState(SDL_ENABLE);
     SDL_JoystickEventState(SDL_ENABLE);
 
+    SDL_Window *win = NULL;
+    SDL_Renderer *ren = NULL;
+#ifdef JAMMR_MIYOO
+    if (!verify_dir) {
+        ren = miyoo_video_init();
+        if (!ren) {
+            SDL_Quit();
+            return 1;
+        }
+    } else
+#endif
+    {
     Uint32 win_flags = verify_dir ? SDL_WINDOW_HIDDEN : (SDL_WINDOW_SHOWN | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE);
-    SDL_Window *win = SDL_CreateWindow("Jammr - Pocket Jam Station", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+    win = SDL_CreateWindow("Jammr - Pocket Jam Station", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                        SCREEN_W, SCREEN_H, win_flags);
     if (!win) {
         fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
@@ -68,13 +88,14 @@ int main(int argc, char **argv) {
     }
 
     Uint32 ren_flags = verify_dir ? SDL_RENDERER_SOFTWARE : (SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
-    SDL_Renderer *ren = SDL_CreateRenderer(win, -1, ren_flags);
+    ren = SDL_CreateRenderer(win, -1, ren_flags);
     if (!ren) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
     if (!ren) {
         fprintf(stderr, "SDL_CreateRenderer failed: %s\n", SDL_GetError());
-        SDL_DestroyWindow(win);
+        if (win) SDL_DestroyWindow(win);
         SDL_Quit();
         return 1;
+    }
     }
     SDL_RenderSetLogicalSize(ren, SCREEN_W, SCREEN_H);
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
@@ -94,7 +115,7 @@ int main(int argc, char **argv) {
 
     if (audio_init(&app) != 0) {
         SDL_DestroyRenderer(ren);
-        SDL_DestroyWindow(win);
+        if (win) SDL_DestroyWindow(win);
         SDL_Quit();
         return 1;
     }
@@ -105,7 +126,7 @@ int main(int argc, char **argv) {
         input_shutdown();
         audio_shutdown();
         SDL_DestroyRenderer(ren);
-        SDL_DestroyWindow(win);
+        if (win) SDL_DestroyWindow(win);
         SDL_Quit();
         return 1;
     }
@@ -116,7 +137,7 @@ int main(int argc, char **argv) {
         input_shutdown();
         audio_shutdown();
         SDL_DestroyRenderer(ren);
-        SDL_DestroyWindow(win);
+        if (win) SDL_DestroyWindow(win);
         SDL_Quit();
         return rc;
     }
@@ -137,7 +158,7 @@ int main(int argc, char **argv) {
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_QUIT) running = false;
             if (e.type == SDL_KEYDOWN) {
-                if (e.key.keysym.sym == SDLK_F11) {
+                if (e.key.keysym.sym == SDLK_F11 && win) {
                     Uint32 fl = SDL_GetWindowFlags(win);
                     SDL_SetWindowFullscreen(win, (fl & SDL_WINDOW_FULLSCREEN_DESKTOP) ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
                 }
@@ -152,14 +173,21 @@ int main(int argc, char **argv) {
         app_frame_update(&app, &input, dt);
         viz_update(dt, &app);
         viz_draw(ren, &app, &input);
+#ifdef JAMMR_MIYOO
+        miyoo_present(ren);
+#else
         SDL_RenderPresent(ren);
+#endif
     }
 
     viz_shutdown();
     input_shutdown();
     audio_shutdown();
     SDL_DestroyRenderer(ren);
-    SDL_DestroyWindow(win);
+    if (win) SDL_DestroyWindow(win);
+#ifdef JAMMR_MIYOO
+    miyoo_video_shutdown();
+#endif
     SDL_Quit();
     return 0;
 }
