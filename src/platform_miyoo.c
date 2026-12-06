@@ -86,7 +86,7 @@ SDL_Renderer *miyoo_video_init(void) {
     }
 
     const char *fps = SDL_getenv("JAMMR_FPS");
-    int f = fps ? atoi(fps) : 30;
+    int f = fps ? atoi(fps) : 60;
     if (f < 10) f = 10;
     if (f > 60) f = 60;
     g_frame_ms = (Uint32)(1000 / f);
@@ -304,18 +304,26 @@ typedef int (*mi_attr_fn)(int, MiAoAttr *);
 typedef int (*mi_dev_fn)(int);
 typedef int (*mi_chn_fn)(int, int);
 typedef int (*mi_send_fn)(int, int, MiAoFrame *, int);
+typedef struct {
+    uint32_t u32ChnTotalNum;
+    uint32_t u32ChnFreeNum;
+    uint32_t u32ChnBusyNum;
+} MiAoChnState;
+typedef int (*mi_stat_fn)(int, int, MiAoChnState *);
 
 static void *g_ao_lib = NULL;
 static mi_attr_fn p_SetPubAttr, p_GetPubAttr;
 static mi_dev_fn p_Enable, p_Disable;
 static mi_chn_fn p_EnableChn, p_DisableChn, p_ClearChnBuf;
 static mi_send_fn p_SendFrame;
+static mi_stat_fn p_QueryChnStat;
+static volatile uint32_t g_ao_busy_max = 0, g_ao_total = 0;
 
 static pthread_t g_ao_thread;
 static volatile int g_ao_run = 0;
 static SDL_mutex *g_ao_mutex = NULL;
 static miyoo_render_fn g_ao_render = NULL;
-static int g_ao_frame = 512;
+static int g_ao_frame = 256;
 static volatile int g_ao_err = 0;
 static volatile unsigned g_ao_retries = 0;
 
@@ -363,6 +371,13 @@ static void *ao_main(void *arg) {
             g_ao_retries++;
             usleep(1000);
         }
+        if (p_QueryChnStat) {
+            MiAoChnState st;
+            if (p_QueryChnStat(0, 0, &st) == 0) {
+                if (st.u32ChnBusyNum > g_ao_busy_max) g_ao_busy_max = st.u32ChnBusyNum;
+                g_ao_total = st.u32ChnTotalNum;
+            }
+        }
     }
     free(fbuf);
     free(pcm);
@@ -383,6 +398,7 @@ int miyoo_audio_start(miyoo_render_fn render) {
     p_DisableChn = (mi_chn_fn)dlsym(g_ao_lib, "MI_AO_DisableChn");
     p_ClearChnBuf = (mi_chn_fn)dlsym(g_ao_lib, "MI_AO_ClearChnBuf");
     p_SendFrame = (mi_send_fn)dlsym(g_ao_lib, "MI_AO_SendFrame");
+    p_QueryChnStat = (mi_stat_fn)dlsym(g_ao_lib, "MI_AO_QueryChnStat");
     if (!p_SetPubAttr || !p_Enable || !p_EnableChn || !p_SendFrame || !p_Disable || !p_DisableChn) {
         fprintf(stderr, "miyoo: libmi_ao.so is missing symbols\n");
         return -1;
@@ -390,7 +406,7 @@ int miyoo_audio_start(miyoo_render_fn render) {
 
     const char *fs = SDL_getenv("JAMMR_AO_FRAME");
     const char *qs = SDL_getenv("JAMMR_AO_QUEUE");
-    g_ao_frame = fs ? SDL_atoi(fs) : 512;
+    g_ao_frame = fs ? SDL_atoi(fs) : 256;
     if (g_ao_frame < 128) g_ao_frame = 128;
     if (g_ao_frame > 2048) g_ao_frame = 2048;
     int queue = qs ? SDL_atoi(qs) : 4;
@@ -439,6 +455,12 @@ static unsigned ao_take_retries(int *err) {
     unsigned r = g_ao_retries;
     g_ao_retries = 0;
     *err = g_ao_err;
+    if (g_ao_run && p_QueryChnStat) {
+        /* bytes of 16-bit stereo still queued in the AO block, worst case since the last line */
+        fprintf(stderr, "miyoo: ao queued max %u bytes (%.0f ms), total %u\n", g_ao_busy_max,
+                1000.0 * g_ao_busy_max / (4.0 * SAMPLE_RATE), g_ao_total);
+        g_ao_busy_max = 0;
+    }
     return r;
 }
 

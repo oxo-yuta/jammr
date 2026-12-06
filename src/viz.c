@@ -66,6 +66,9 @@ SDL_Color mix(SDL_Color a, SDL_Color b, float t) {
 
 void set_col(SDL_Renderer *r, SDL_Color c, Uint8 a) {
     SDL_SetRenderDrawColor(r, c.r, c.g, c.b, a);
+    /* Opaque draws need no blending; on the software renderer (Miyoo) a
+     * blended fill costs a read-modify-write per pixel. Same pixels either way. */
+    SDL_SetRenderDrawBlendMode(r, a == 255 ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND);
 }
 
 void rect(SDL_Renderer *r, int x, int y, int w, int h, SDL_Color c, Uint8 a) {
