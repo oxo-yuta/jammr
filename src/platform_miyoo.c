@@ -318,6 +318,8 @@ static mi_chn_fn p_EnableChn, p_DisableChn, p_ClearChnBuf;
 static mi_send_fn p_SendFrame;
 static mi_stat_fn p_QueryChnStat;
 static volatile uint32_t g_ao_busy_max = 0, g_ao_total = 0;
+static uint32_t g_ao_target = 0;            /* bytes kept queued in the AO buffer */
+static volatile unsigned g_ao_underruns = 0;
 
 static pthread_t g_ao_thread;
 static volatile int g_ao_run = 0;
@@ -343,7 +345,29 @@ static void *ao_main(void *arg) {
         free(pcm);
         return NULL;
     }
+    const uint32_t frame_bytes = (uint32_t)n * 4u;
+    const double bytes_per_us = 4.0 * SAMPLE_RATE / 1e6;
+    bool started = false;
     while (g_ao_run) {
+        /* The AO channel buffer is 64 KB (~370 ms) and a blocking send fills
+         * all of it, which is what made every button feel late. Keep only
+         * g_ao_target bytes queued: wait until there is room, then render,
+         * so each frame reflects the newest input. */
+        if (p_QueryChnStat) {
+            for (;;) {
+                MiAoChnState st;
+                if (p_QueryChnStat(0, 0, &st) != 0) break;
+                if (st.u32ChnBusyNum > g_ao_busy_max) g_ao_busy_max = st.u32ChnBusyNum;
+                g_ao_total = st.u32ChnTotalNum;
+                if (started && st.u32ChnBusyNum == 0) g_ao_underruns++;
+                if (st.u32ChnBusyNum + frame_bytes <= g_ao_target) break;
+                double wait_us = (double)(st.u32ChnBusyNum + frame_bytes - g_ao_target) / bytes_per_us;
+                if (wait_us < 500.0) wait_us = 500.0;
+                usleep((useconds_t)wait_us);
+                if (!g_ao_run) break;
+            }
+        }
+        started = true;
         Uint64 t0 = SDL_GetPerformanceCounter();
         SDL_LockMutex(g_ao_mutex);
         g_ao_render(fbuf, n);
@@ -371,13 +395,7 @@ static void *ao_main(void *arg) {
             g_ao_retries++;
             usleep(1000);
         }
-        if (p_QueryChnStat) {
-            MiAoChnState st;
-            if (p_QueryChnStat(0, 0, &st) == 0) {
-                if (st.u32ChnBusyNum > g_ao_busy_max) g_ao_busy_max = st.u32ChnBusyNum;
-                g_ao_total = st.u32ChnTotalNum;
-            }
-        }
+
     }
     free(fbuf);
     free(pcm);
@@ -413,6 +431,13 @@ int miyoo_audio_start(miyoo_render_fn render) {
     if (queue < 2) queue = 2;
     if (queue > 16) queue = 16;
 
+    const char *ts = SDL_getenv("JAMMR_AO_TARGET_MS");
+    int target_ms = ts ? SDL_atoi(ts) : 30;
+    if (target_ms < 10) target_ms = 10;
+    if (target_ms > 300) target_ms = 300;
+    g_ao_target = (uint32_t)(target_ms * 4 * SAMPLE_RATE / 1000);
+    if (g_ao_target < (uint32_t)g_ao_frame * 8u) g_ao_target = (uint32_t)g_ao_frame * 8u; /* at least 2 frames */
+
     MiAoAttr at;
     memset(&at, 0, sizeof(at));
     at.eSamplerate = SAMPLE_RATE;
@@ -446,8 +471,9 @@ int miyoo_audio_start(miyoo_render_fn render) {
         p_Disable(0);
         return -1;
     }
-    fprintf(stderr, "miyoo: mi_ao %d Hz, frame %d, queue %d (%.0f ms)\n", SAMPLE_RATE, g_ao_frame, queue,
-            1000.0 * g_ao_frame * queue / SAMPLE_RATE);
+    fprintf(stderr, "miyoo: mi_ao %d Hz, frame %d, keep %u bytes queued (%.0f ms)%s\n", SAMPLE_RATE, g_ao_frame,
+            g_ao_target, 1000.0 * g_ao_target / (4.0 * SAMPLE_RATE),
+            p_QueryChnStat ? "" : " - no MI_AO_QueryChnStat, buffer not limited");
     return 0;
 }
 
@@ -457,9 +483,10 @@ static unsigned ao_take_retries(int *err) {
     *err = g_ao_err;
     if (g_ao_run && p_QueryChnStat) {
         /* bytes of 16-bit stereo still queued in the AO block, worst case since the last line */
-        fprintf(stderr, "miyoo: ao queued max %u bytes (%.0f ms), total %u\n", g_ao_busy_max,
-                1000.0 * g_ao_busy_max / (4.0 * SAMPLE_RATE), g_ao_total);
+        fprintf(stderr, "miyoo: ao queued max %u bytes (%.0f ms), total %u, underruns %u\n", g_ao_busy_max,
+                1000.0 * g_ao_busy_max / (4.0 * SAMPLE_RATE), g_ao_total, g_ao_underruns);
         g_ao_busy_max = 0;
+        g_ao_underruns = 0;
     }
     return r;
 }
