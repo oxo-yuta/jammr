@@ -5,7 +5,7 @@
 # Links against the SDL2 build that OnionOS ships for its PICO-8 standalone
 # (XK9274/sdl2_miyoo, ~2.0.20). Point MIYOO_SDL_LIBS at a folder holding
 # libSDL2-2.0.so.0, libSDL2_ttf-2.0.so.0, libSDL2_image-2.0.so.0,
-# libjson-c.so.5, libneon.so and libz.so.1, e.g. <SD>/RApp/PICO-8/lib.
+# libEGL.so, libjson-c.so.5, libneon.so and libz.so.1, e.g. <SD>/RApp/PICO-8/lib.
 #
 # Usage (from repo root): MIYOO_SDL_LIBS=/Volumes/SD/RApp/PICO-8/lib ./miyoo/build.sh
 set -euo pipefail
@@ -17,7 +17,7 @@ OUT="$ROOT/dist-miyoo"
 APPDIR="$OUT/App/Jammr"
 rm -rf "$OUT"
 mkdir -p "$APPDIR/lib" "$ROOT/build-miyoo/deps"
-for l in libSDL2-2.0.so.0 libSDL2_ttf-2.0.so.0 libSDL2_image-2.0.so.0 libjson-c.so.5 libneon.so libz.so.1; do
+for l in libSDL2-2.0.so.0 libSDL2_ttf-2.0.so.0 libSDL2_image-2.0.so.0 libEGL.so libjson-c.so.5 libneon.so libz.so.1; do
   cp -L "$LIBS/$l" "$APPDIR/lib/$l"
 done
 

@@ -7,7 +7,9 @@ mkdir -p "$appdir/conf" "$appdir/exports"
 export HOME="$appdir/conf"
 export XDG_DATA_HOME="$appdir/conf"
 export JAMMR_EXPORT_DIR="$appdir/exports"
-export LD_LIBRARY_PATH="$appdir/lib:$LD_LIBRARY_PATH"
+# libSDL2 (the Miyoo build) also needs libGLESv2.so, which Onion keeps in parasyte/.
+sysdir=/mnt/SDCARD/.tmp_update
+export LD_LIBRARY_PATH="$appdir/lib:$LD_LIBRARY_PATH:/mnt/SDCARD/miyoo/lib:$sysdir/lib:$sysdir/lib/parasyte"
 export SDL_AUDIODRIVER=mmiyoo
 
 # The synth wants the CPU: same tuning the PICO-8 launcher uses.
